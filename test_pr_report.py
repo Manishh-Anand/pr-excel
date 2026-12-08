@@ -6,10 +6,20 @@ from unittest.mock import Mock, patch
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from pr_report import GitHub, collect, main
+from pr_report import GitHub, collect, main, repository
 
 
 class ReportTest(unittest.TestCase):
+    def test_enterprise_endpoints_and_repository_url(self):
+        host, repo = repository("https://github-ct.int.automotive-wan.com/HBS-EPB/IntegrationStream")
+        api = GitHub(host, repo, "secret")
+        self.assertEqual(api.root, "https://github-ct.int.automotive-wan.com/api/v3/repos/HBS-EPB/IntegrationStream/")
+        self.assertEqual(api.graphql, "https://github-ct.int.automotive-wan.com/api/graphql")
+        for url in ["http://host/owner/repo", "https://host@evil.com/owner/repo",
+                    "https://host/owner/repo?token=x", "https://host/owner/repo/extra"]:
+            with self.assertRaises(ValueError):
+                repository(url)
+
     def test_prompt_to_workbook(self):
         def batch(repo, branch, cursor=None):
             num = 1 if branch == "release/v2" else 3 if cursor else 2
@@ -22,7 +32,7 @@ class ReportTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "cwd", return_value=Path(tmp)), \
                 patch("pr_report.getpass", return_value="fixture-secret"), \
-                patch("builtins.input", side_effect=["https://github.com/example/repo.git", "release/v2", "main"]), \
+                patch("builtins.input", side_effect=["https://github-ct.int.automotive-wan.com/example/repo.git", "release/v2", "main"]), \
                 patch.object(GitHub, "batch", side_effect=batch), \
                 patch.object(GitHub, "get", return_value=([{"filename": "=file.py", "status": "modified"}], False)) as get:
             main()
@@ -37,6 +47,8 @@ class ReportTest(unittest.TestCase):
                 detail = ET.fromstring(book.read("xl/worksheets/sheet2.xml"))
                 self.assertIsNone(detail.find('.//s:c[@r="B6"]/s:f', ns))
                 self.assertIsNotNone(detail.find('.//s:c[@r="P6"]', ns))
+                self.assertIn(b"https://github-ct.int.automotive-wan.com/example/repo/pull/1",
+                              book.read("xl/worksheets/_rels/sheet2.xml.rels"))
                 self.assertNotIn(b"fixture-secret", b"".join(book.read(p) for p in book.namelist()))
 
     def test_100_small_prs_in_four_requests(self):

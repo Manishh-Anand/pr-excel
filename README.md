@@ -7,7 +7,7 @@ python -m pip install -r requirements.txt
 python pr_report.py
 ```
 
-Enter your classic GitHub PAT at the hidden prompt, then enter the GitHub.com repository URL and two exact target branch names. The token needs access to the repository. The app uses it in memory and sends read requests to GitHub's API. The timestamped Excel workbook is saved in your current directory.
+Enter your classic GitHub PAT at the hidden prompt, then enter a GitHub.com or GitHub Enterprise Server HTTPS repository URL and two exact target branch names. For example, the app accepts `https://github-ct.int.automotive-wan.com/HBS-EPB/IntegrationStream`. Use a PAT issued by the same GitHub host with access to the repository. The app uses it in memory and sends read requests to that host's API. The timestamped Excel workbook is saved in your current directory.
 
 The CLI fetches up to 25 PRs and their first 40 changed paths together. Large changes and renames use additional file requests, with up to four in flight. In an interactive terminal, a single progress line shows completed PRs and estimated fetch time remaining. The workbook-writing stage follows the fetch.
 

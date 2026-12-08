@@ -12,7 +12,7 @@ import sys
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 import xlsxwriter
@@ -20,22 +20,30 @@ import xlsxwriter
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None  # Credentials are scoped to api.github.com.
+        return None  # Never forward the token to a redirect target.
 
 
 def repository(value):
-    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+)/?", value.strip(), re.ASCII)
-    if not match:
-        raise ValueError("Enter a GitHub repository URL such as https://github.com/owner/repo.")
-    name = match[1].removesuffix(".git")
-    if any(part in {"", ".", ".."} for part in name.split("/")):
-        raise ValueError("Invalid repository name.")
-    return name
+    value = value.strip()
+    if value.startswith("git@github.com:"):
+        value = "https://github.com/" + value.removeprefix("git@github.com:")
+    parsed = urlsplit(value)
+    parts = parsed.path.strip("/").removesuffix(".git").split("/")
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+            or parsed.port or parsed.query or parsed.fragment or len(parts) != 2
+            or any(not re.fullmatch(r"[\w.-]+", part, re.ASCII) or part in {".", ".."} for part in parts)):
+        raise ValueError("Enter an HTTPS GitHub repository URL such as https://host/owner/repo.")
+    return parsed.hostname.lower(), "/".join(parts)
 
 
 class GitHub:
-    def __init__(self, repo, token):
-        self.root = f"https://api.github.com/repos/{repo}/"
+    def __init__(self, host, repo, token):
+        if host == "github.com":
+            self.root = f"https://api.github.com/repos/{repo}/"
+            self.graphql = "https://api.github.com/graphql"
+        else:
+            self.root = f"https://{host}/api/v3/repos/{repo}/"
+            self.graphql = f"https://{host}/api/graphql"
         self.headers = {"Authorization": f"Bearer {token}", "User-Agent": "branch-pr-report",
                         "Accept": "application/vnd.github+json"}
         self.http = build_opener(NoRedirect())
@@ -48,7 +56,7 @@ class GitHub:
         owner, name = repo.split("/")
         variables = dict(owner=owner, name=name, branch=branch, ref="refs/heads/"+branch, cursor=cursor)
         payload = json.dumps({"query": PR_QUERY, "variables": variables}).encode()
-        request = Request("https://api.github.com/graphql", data=payload,
+        request = Request(self.graphql, data=payload,
                           headers={**self.headers, "Content-Type": "application/json"})
         data, _ = self.request(request, "GraphQL")
         if data.get("errors"):
@@ -178,7 +186,7 @@ def close_hours(pr):
     return (instant(pr["closed_at"]) - instant(pr["created_at"])).total_seconds() / 3600
 
 
-def report(path, repo, branches, groups):
+def report(path, host, repo, branches, groups):
     with xlsxwriter.Workbook(path, {"strings_to_formulas": False, "strings_to_urls": False}) as book:
         title = book.add_format({"bold": True, "font_size": 14, "font_color": "#173A4E"})
         header = book.add_format({"bold": True, "bg_color": "#244A5B", "font_color": "white"})
@@ -229,7 +237,7 @@ def report(path, repo, branches, groups):
                 if row >= 1048576 or file_row + len(files) > 1048576:
                     raise ValueError(f"{branch} exceeds the Excel worksheet row limit.")
                 if row < 65530:
-                    sheet.write_url(row, 0, f"https://github.com/{repo}/pull/{pr['number']}", string=f"#{pr['number']}")
+                    sheet.write_url(row, 0, f"https://{host}/{repo}/pull/{pr['number']}", string=f"#{pr['number']}")
                 else:
                     sheet.write_number(row, 0, pr["number"])
                 body = pr["body"] or ""
@@ -292,18 +300,18 @@ def main():
     token = getpass("GitHub classic PAT (hidden): ").strip()
     if not token:
         raise ValueError("A token is required.")
-    repo = repository(input("GitHub repository URL: "))
+    host, repo = repository(input("GitHub repository URL: "))
     branches = [input(f"Target branch {label}: ").strip() for label in "AB"]
     if not all(branches) or branches[0] == branches[1]:
         raise ValueError("Enter two different, nonempty target branch names.")
-    api = GitHub(repo, token)
+    api = GitHub(host, repo, token)
     groups = collect(api, repo, branches)
     print("Writing Excel workbook...", flush=True)
     output = Path.cwd() / f"PR-comparison-{datetime.now():%Y%m%d-%H%M%S-%f}.xlsx"
     with NamedTemporaryFile(dir=output.parent, suffix=".xlsx", delete=False) as temp:
         staging = Path(temp.name)
     try:
-        report(staging, repo, branches, groups)
+        report(staging, host, repo, branches, groups)
         os.replace(staging, output)
     finally:
         staging.unlink(missing_ok=True)
