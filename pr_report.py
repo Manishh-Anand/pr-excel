@@ -105,6 +105,7 @@ query($owner:String!, $name:String!, $ref:String!, $branch:String!, $cursor:Stri
       nodes {
         number title body created_at:createdAt closed_at:closedAt merged_at:mergedAt
         changed_files:changedFiles files(first:40) { nodes { path changeType } }
+        labels(first:100) { nodes { name } pageInfo { hasNextPage } }
       }
     }
   }
@@ -152,6 +153,11 @@ def collect(api, repo, branches):
                             continue
                         seen[index].add(number)
                         connection = pr.pop("files")
+                        label_connection = pr.pop("labels")
+                        if label_connection["pageInfo"]["hasNextPage"]:
+                            pr["label_names"] = [label["name"] for label in api.pages(f"issues/{number}/labels")]
+                        else:
+                            pr["label_names"] = [label["name"] for label in label_connection["nodes"]]
                         files = connection["nodes"] if connection else []
                         # REST supplies previous paths for renames and copies.
                         if len(files) != pr["changed_files"] or any(
@@ -222,11 +228,11 @@ def report(path, host, repo, branches, groups):
             sheet.write("A3", f"{repo}  |  Closed PRs by date  |  Match PR numbers in column K for individual paths")
             sheet.freeze_panes(5, 1)
             for col, width in [("A:A", 12), ("B:B", 44), ("C:C", 64), ("D:D", 20), ("E:F", 17),
-                               ("G:H", 24), ("I:I", 17), ("J:J", 3), ("K:K", 12), ("L:L", 70),
+                               ("G:H", 24), ("I:I", 17), ("J:J", 40), ("K:K", 12), ("L:L", 70),
                                ("M:M", 15), ("N:N", 60)]:
                 sheet.set_column(col, width)
             sheet.write_row("A5", ["PR number", "Title", "Description", "Outcome", "Files changed", "Paths returned",
-                                    "Opened (UTC)", "Closed (UTC)", "Hours to close"], header)
+                                    "Opened (UTC)", "Closed (UTC)", "Hours to close", "Labels"], header)
             sheet.write_row("K5", ["File PR no.", "Changed path", "Change", "Previous path"], header)
             freq = Counter()
             # Keep file rows below the filterable PR rows so filtering one PR
@@ -252,11 +258,12 @@ def report(path, host, repo, branches, groups):
                 sheet.write_row(row, 3, ["Merged" if pr["merged_at"] else "Closed unmerged", pr["changed_files"],
                                          len(files), pr["created_at"], pr["closed_at"]])
                 sheet.write_number(row, 8, close_hours(pr), decimal)
+                sheet.write(row, 9, ", ".join(pr["label_names"]), wrap)
                 for filename, status, previous in files:
                     sheet.write_row(file_row, 10, [pr["number"], filename, status, previous])
                     file_row += 1
                 freq.update(set(f[0] for f in files))
-            sheet.autofilter(4, 0, max(5, len(pulls)+4), 8)
+            sheet.autofilter(4, 0, max(5, len(pulls)+4), 9)
             all_counts.append(freq)
             end = max(6, 5 + len(pulls))
             def cells(col):

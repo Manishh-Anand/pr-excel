@@ -24,6 +24,8 @@ class ReportTest(unittest.TestCase):
         def batch(repo, branch, cursor=None):
             num = 1 if branch == "release/v2" else 3 if cursor else 2
             pr = {"number": num, "files": {"nodes": [{"path": "=file.py", "changeType": "MODIFIED"}]},
+                    "labels": {"nodes": [{"name": "bug"}, {"name": "urgent"}],
+                               "pageInfo": {"hasNextPage": False}},
                     "title": "=literal", "body": "a"*33000, "merged_at": None if num == 2 else "2025-01-02T00:00:00Z",
                     "created_at": "2025-01-01T00:00:00Z", "closed_at": "2025-01-02T00:00:00Z",
                     "changed_files": 2 if num == 2 else 1}
@@ -47,6 +49,9 @@ class ReportTest(unittest.TestCase):
                 detail = ET.fromstring(book.read("xl/worksheets/sheet2.xml"))
                 self.assertIsNone(detail.find('.//s:c[@r="B6"]/s:f', ns))
                 self.assertIsNotNone(detail.find('.//s:c[@r="P6"]', ns))
+                self.assertEqual(detail.find('.//s:autoFilter', ns).attrib["ref"], "A5:J6")
+                strings = ET.fromstring(book.read("xl/sharedStrings.xml"))
+                self.assertIn("bug, urgent", "".join(strings.itertext()))
                 self.assertIn(b"https://github-ct.int.automotive-wan.com/example/repo/pull/1",
                               book.read("xl/worksheets/_rels/sheet2.xml.rels"))
                 self.assertNotIn(b"fixture-secret", b"".join(book.read(p) for p in book.namelist()))
@@ -55,6 +60,7 @@ class ReportTest(unittest.TestCase):
         def batch(repo, branch, cursor=None):
             start = (50 if branch == "b" else 0) + (25 if cursor else 0)
             nodes = [{"number": n, "changed_files": 1, "closed_at": "2026-01-01",
+                      "labels": {"nodes": [{"name": "review"}], "pageInfo": {"hasNextPage": False}},
                       "files": {"nodes": [{"path": "readme", "changeType": "DELETED"}]}}
                      for n in range(start+1, start+26)]
             return {"nodes": nodes, "totalCount": 50,
@@ -67,10 +73,24 @@ class ReportTest(unittest.TestCase):
             result = collect(api, "owner/repo", ["a", "b"])
         self.assertEqual([len(branch) for branch in result], [50, 50])
         self.assertEqual(result[0][0][1], [("readme", "removed", "")])
+        self.assertEqual(result[0][0][0]["label_names"], ["review"])
         self.assertEqual(api.batch.call_count, 4)
         api.pages.assert_not_called()
         self.assertIn("100/100 PRs | Fetch ETA", console.getvalue())
         self.assertLess(console.getvalue().count("\n"), 5)
+
+    def test_label_overflow_uses_all_rest_pages(self):
+        api = Mock()
+        api.batch.side_effect = lambda repo, branch, cursor=None: {
+            "nodes": [{"number": 7, "changed_files": 0, "closed_at": "2026-01-01",
+                       "files": {"nodes": []},
+                       "labels": {"nodes": [{"name": "first"}], "pageInfo": {"hasNextPage": True}}}],
+            "totalCount": 1, "pageInfo": {"hasNextPage": False, "endCursor": None}}
+        api.pages.side_effect = lambda path: iter([{"name": "first"}, {"name": "last"}])
+        with patch("sys.stdout", StringIO()):
+            groups = collect(api, "owner/repo", ["a", "b"])
+        self.assertEqual(groups[0][0][0]["label_names"], ["first", "last"])
+        api.pages.assert_called_with("issues/7/labels")
 
 
 if __name__ == "__main__":
